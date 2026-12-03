@@ -342,11 +342,10 @@ test('chapter markup is valid XHTML with viewer-only chrome removed', async () =
       expect(chapter).toContain('styles.css');
 
       // The fixture deliberately contains constructs that break naive
-      // serialization: <br>, <img>, a table, and MathJax output (now rasterized).
+      // serialization: <br>, <img>, a table, and MathJax SVG output.
       expect(chapter).toContain('<br');
       expect(chapter).toContain('<img');
       expect(chapter).toContain('<table');
-      expect(chapter).not.toContain('<svg');
 
       // Every XML document in the package must actually parse.
       for (const entry of ['OEBPS/text/chapter-1.xhtml', 'OEBPS/content.opf', 'OEBPS/nav.xhtml', 'OEBPS/toc.ncx', 'META-INF/container.xml']) {
@@ -364,29 +363,20 @@ test('chapter markup is valid XHTML with viewer-only chrome removed', async () =
   );
 });
 
-test('math is rasterized to PNG images for e-reader compatibility', async () => {
+test('math is kept as inline SVG with font cache in EPUB', async () => {
   await exportEpub(
     '# Equations\n\nInline $E = mc^2$ within a sentence.\n\n$$\\int_0^\\infty e^{-x}\\,dx = 1$$\n',
     async (epubPath) => {
       const chapter = readArchiveEntry(epubPath, 'OEBPS/text/chapter-1.xhtml');
 
-      expect(chapter).not.toContain('mjx-container');
-      expect(chapter).not.toContain('<mjx-');
       expect(chapter).toContain('math-inline');
       expect(chapter).toContain('math-display');
 
-      // Inline SVGs are rasterized to PNG for maximum e-reader compatibility.
-      expect(chapter).not.toContain('<svg');
+      // MathJax SVGs remain inline for scalable rendering on e-readers.
+      expect(chapter).toContain('<svg');
+      // The global cache element is stripped; font defs are serialized inline.
       expect(chapter).not.toContain('MJX-SVG-global-cache');
-      expect(chapter).toContain('<img');
-
-      const entries = listArchiveEntries(epubPath);
-      const imageEntries = entries.filter(entry => entry.startsWith('OEBPS/images/'));
-      expect(imageEntries.length).toBeGreaterThanOrEqual(2);
-      expect(imageEntries.every(entry => entry.endsWith('.png'))).toBe(true);
-
-      const opf = readArchiveEntry(epubPath, 'OEBPS/content.opf');
-      expect(opf).toContain('media-type="image/png"');
+      expect(chapter).toContain('MJX-TEX');
     },
     { fileName: 'equations' },
   );

@@ -1707,6 +1707,7 @@ function scheduleSessionSave() {
 
 interface RenderOptions {
   skipEditorUpdate?: boolean;
+  onProgress?: (stage: string) => void;
 }
 
 function isCurrentRender(renderId: number, index: number, tab: Tab): boolean {
@@ -1817,19 +1818,23 @@ async function renderTab(index: number, options: RenderOptions = {}) {
 
   // Process diagrams and math on every render (tabs rebuild the DOM each time)
   // Process Mermaid diagrams first
+  options.onProgress?.('Rendering Mermaid diagrams…');
   await processMermaidDiagrams(contentDiv);
   if (!isCurrentRender(renderId, index, tab)) return;
   setupResizableMermaidDiagrams(contentDiv);
 
   // Process UML sequence diagrams (converted to Mermaid under the hood)
+  options.onProgress?.('Rendering UML diagrams…');
   await processUMLSequenceDiagrams(contentDiv);
   if (!isCurrentRender(renderId, index, tab)) return;
 
   // Process Draw.io diagrams
+  options.onProgress?.('Rendering Draw.io diagrams…');
   await processDrawioDiagrams(contentDiv);
   if (!isCurrentRender(renderId, index, tab)) return;
 
   // Typeset math with MathJax
+  options.onProgress?.('Typesetting math…');
   if (window.MathJax && window.MathJax.typesetPromise) {
     try {
       await window.MathJax.typesetPromise([contentDiv]);        // Give MathJax a bit more time to complete DOM updates
@@ -1872,12 +1877,12 @@ async function waitForRenderingComplete(): Promise<void> {
     }
   }
   
-  // Wait for Mermaid diagrams (if any are pending)
+  // Wait for Mermaid diagrams (only unrendered ones that don't already contain SVG output)
   if (window.mermaid) {
     try {
-      const mermaidElements = document.querySelectorAll('.mermaid-diagram');
-      if (mermaidElements.length > 0) {
-        await window.mermaid.run({ querySelector: '.mermaid-diagram' });
+      const pendingMermaid = document.querySelectorAll('.mermaid-diagram:not([data-mermaid-error]):not([data-processed])');
+      if (pendingMermaid.length > 0) {
+        await window.mermaid.run({ nodes: pendingMermaid });
       }
     } catch (err) {
       // Mermaid error handled elsewhere
@@ -1891,8 +1896,11 @@ async function waitForRenderingComplete(): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 200));
   }
   
-  // Wait one more frame for any final DOM updates
-  await new Promise(resolve => requestAnimationFrame(resolve));
+  // Give a moment for any final DOM updates. Use setTimeout instead of
+  // requestAnimationFrame because rAF is throttled (or never fires) when the
+  // window is hidden, minimized, or covered by a modal — which is exactly the
+  // state during folder/file conversion.
+  await new Promise(resolve => setTimeout(resolve, 50));
 }
 
 // Expose the completion hook used by the main-process PDF export path.
@@ -2644,17 +2652,18 @@ async function openFile() {
 }
 
 // Open a specific file path (used by drag-and-drop)
-async function openFilePath(filePath: string, options: { activate?: boolean; temporary?: boolean } = {}) {
-  const { activate = true, temporary = false } = options;
+async function openFilePath(filePath: string, options: { activate?: boolean; temporary?: boolean; onProgress?: (stage: string) => void } = {}) {
+  const { activate = true, temporary = false, onProgress } = options;
   try {
     const existingIndex = temporary ? -1 : tabs.findIndex(t => t.filePath === filePath);
     if (existingIndex >= 0) {
       if (activate) {
-        await renderTab(existingIndex);
+        await renderTab(existingIndex, { onProgress });
       }
       return true;
     }
 
+    onProgress?.('Reading file…');
     const fileResult = await window.fileSystem.readFile(filePath);
     if (!fileResult.success) {
       console.error('Error reading dropped file:', fileResult.error);
@@ -2677,7 +2686,8 @@ async function openFilePath(filePath: string, options: { activate?: boolean; tem
     }
     await window.protocolDirs.allow(fileDir(filePath));
     if (activate) {
-      await renderTab(tabs.length - 1);
+      onProgress?.('Rendering markdown…');
+      await renderTab(tabs.length - 1, { onProgress });
     }
     return true;
   } catch (error) {
@@ -2726,10 +2736,10 @@ function showStatus(message: string, type: 'success' | 'error' | 'saving') {
   }
 }
 
-async function exportPDF(automaticOutput = false): Promise<string | null> {
+async function exportPDF(automaticOutput = false, onProgress?: (stage: string) => void): Promise<string | null> {
   if (activeTabIndex >= 0) {
     const tab = tabs[activeTabIndex];
-    
+
     // Use the currently active theme
     const currentTheme = themes[currentThemeName];
 
@@ -2742,6 +2752,7 @@ async function exportPDF(automaticOutput = false): Promise<string | null> {
       computePageBreaks(ps);
     }
 
+    onProgress?.('Generating PDF…');
     const pageSettings = loadPageSettings();
     const { widthIn, heightIn, marginsIn } = pageSettingsToInches(pageSettings);
     const savePath = await window.printExport.exportPDF(tab.filePath, currentTheme, {
@@ -2831,41 +2842,44 @@ function blobWithMediaType(blob: Blob, mediaType: string | null): Blob {
 }
 
 async function rasterizeImageToPng(blob: Blob): Promise<Blob> {
-  const objectUrl = URL.createObjectURL(blob);
+  const arrayBuffer = await blob.arrayBuffer();
+  const base64 = btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)));
+  const dataUrl = `data:${blob.type || 'image/svg+xml'};base64,${base64}`;
 
-  try {
-    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const element = new Image();
-      element.onload = () => resolve(element);
-      element.onerror = () => reject(new Error('The image could not be decoded for EPUB export'));
-      element.src = objectUrl;
-    });
+  const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const element = new Image();
+    const timeout = setTimeout(() => {
+      element.onload = null;
+      element.onerror = null;
+      reject(new Error('Image load timed out'));
+    }, 5_000);
+    element.onload = () => { clearTimeout(timeout); resolve(element); };
+    element.onerror = () => { clearTimeout(timeout); reject(new Error('The image could not be decoded for EPUB export')); };
+    element.src = dataUrl;
+  });
 
-    if (image.naturalWidth === 0 || image.naturalHeight === 0) {
-      throw new Error('The image has no intrinsic dimensions');
-    }
-
-    const canvas = document.createElement('canvas');
-    canvas.width = image.naturalWidth;
-    canvas.height = image.naturalHeight;
-    const context = canvas.getContext('2d');
-    if (!context) {
-      throw new Error('Unable to create a canvas for EPUB image conversion');
-    }
-    context.drawImage(image, 0, 0);
-
-    return await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(converted => {
-        if (converted) {
-          resolve(converted);
-          return;
-        }
-        reject(new Error('Unable to encode the EPUB image as PNG'));
-      }, 'image/png');
-    });
-  } finally {
-    URL.revokeObjectURL(objectUrl);
+  if (image.naturalWidth === 0 || image.naturalHeight === 0) {
+    throw new Error('The image has no intrinsic dimensions');
   }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const context = canvas.getContext('2d');
+  if (!context) {
+    throw new Error('Unable to create a canvas for EPUB image conversion');
+  }
+  context.drawImage(image, 0, 0);
+
+  return await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(converted => {
+      if (converted) {
+        resolve(converted);
+        return;
+      }
+      reject(new Error('Unable to encode the EPUB image as PNG'));
+    }, 'image/png');
+  });
 }
 
 async function prepareEpubImage(blob: Blob, source: string): Promise<{ blob: Blob; mediaType: string }> {
@@ -2953,6 +2967,8 @@ async function rasterizeSvgElement(
       const scaleFactor = 3;
       svgClone.setAttribute('width', String(Math.ceil(parts[2] * scaleFactor)));
       svgClone.setAttribute('height', String(Math.ceil(parts[3] * scaleFactor)));
+    } else if (parts.length === 4 && (parts[2] <= 0 || parts[3] <= 0)) {
+      throw new Error('SVG has zero or negative viewBox dimensions');
     }
   }
 
@@ -2974,9 +2990,35 @@ async function rasterizeEpubSvgs(
     svg => !svg.parentElement?.closest('svg')
   );
 
-  for (const svg of topLevelSvgs) {
-    try {
-      const pngBlob = await rasterizeSvgElement(svg as SVGSVGElement, fontCache);
+  if (topLevelSvgs.length === 0) return;
+
+  // Separate MathJax SVGs from non-MathJax SVGs. MathJax SVGs are kept as
+  // inline SVGs in the EPUB (the font cache is serialized alongside them in
+  // the chapter XHTML). Only non-MathJax SVGs (Mermaid, Draw.io, raw markdown)
+  // are rasterized to PNG — there are typically very few of these.
+  // After prepareEpubContent, mjx-container is unwrapped into .math-inline / .math-display.
+  const nonMathSvgs = topLevelSvgs.filter(svg => !svg.closest('.math-inline, .math-display'));
+  if (nonMathSvgs.length === 0) return;
+
+  const BATCH_SIZE = 10;
+
+  for (let batchStart = 0; batchStart < nonMathSvgs.length; batchStart += BATCH_SIZE) {
+    const batch = nonMathSvgs.slice(batchStart, batchStart + BATCH_SIZE);
+
+    const results = await Promise.allSettled(
+      batch.map(svg => rasterizeSvgElement(svg as SVGSVGElement, fontCache))
+    );
+
+    for (let j = 0; j < batch.length; j++) {
+      const svg = batch[j];
+      const result = results[j];
+      if (result.status === 'rejected') {
+        console.error('[EPUB] Failed to rasterize inline SVG:', result.reason);
+        svg.remove();
+        continue;
+      }
+
+      const pngBlob = result.value;
       const fileName = `image-${images.length + 1}.png`;
       images.push({
         fileName,
@@ -2987,25 +3029,8 @@ async function rasterizeEpubSvgs(
       const img = document.createElement('img');
       img.setAttribute('src', `../images/${fileName}`);
       img.setAttribute('alt', '');
-
-      const isInlineMath = !!svg.closest('.math-inline');
-      if (isInlineMath) {
-        const heightAttr = svg.getAttribute('height') || '';
-        const exMatch = heightAttr.match(/^([\d.]+)ex$/);
-        const heightEm = exMatch ? (parseFloat(exMatch[1]) * 0.5).toFixed(3) : '1';
-        const svgStyle = svg.getAttribute('style') || '';
-        const vaMatch = svgStyle.match(/vertical-align:\s*([-\d.]+)ex/);
-        const verticalAlign = vaMatch
-          ? `${(parseFloat(vaMatch[1]) * 0.5).toFixed(3)}em`
-          : 'middle';
-        img.setAttribute('style', `height:${heightEm}em; vertical-align:${verticalAlign}`);
-      } else {
-        img.setAttribute('style', 'max-width:100%; height:auto');
-      }
-
+      img.setAttribute('style', 'max-width:100%; height:auto');
       svg.replaceWith(img);
-    } catch (error) {
-      console.error('[EPUB] Failed to rasterize inline SVG:', error);
     }
   }
 }
@@ -3049,7 +3074,7 @@ async function collectEpubImages(root: HTMLElement, documentPath: string): Promi
 
 // Strips viewer-only chrome and normalizes markup that e-readers cannot interpret.
 function prepareEpubContent(clone: HTMLElement): void {
-  clone.querySelectorAll('.page-guide, .resize-handle, .drag-handle, script, link').forEach(el => el.remove());
+  clone.querySelectorAll('.page-guide, .resize-handle, .drag-handle, script, link, #MJX-SVG-global-cache').forEach(el => el.remove());
   clone.querySelectorAll('picture source').forEach(source => source.remove());
   clone.querySelectorAll('img').forEach(image => {
     image.removeAttribute('srcset');
@@ -3191,18 +3216,25 @@ blockquote { background: ${theme.quoteBg}; border-left: 4px solid ${theme.quoteB
 `;
 }
 
-async function buildEpubPayload(tab: Tab): Promise<EpubPayload | null> {
+async function buildEpubPayload(tab: Tab, onProgress?: (stage: string) => void): Promise<EpubPayload | null> {
   const contentDiv = document.getElementById('markdown-content');
   if (!contentDiv) return null;
 
+  onProgress?.('Waiting for rendering to finish…');
   await waitForRenderingComplete();
 
   const clone = contentDiv.cloneNode(true) as HTMLElement;
   prepareEpubContent(clone);
+  onProgress?.('Collecting images…');
   const images = await collectEpubImages(clone, tab.filePath);
-  const mathJaxFontCache = document.getElementById('MJX-SVG-global-cache')
-    ?.cloneNode(true) as SVGSVGElement | undefined;
+  const mathJaxFontCacheSource = document.getElementById('MJX-SVG-global-cache');
+  let mathJaxFontCache: SVGSVGElement | undefined;
+  if (mathJaxFontCacheSource) {
+    mathJaxFontCache = mathJaxFontCacheSource.cloneNode(true) as SVGSVGElement;
+    mathJaxFontCache.removeAttribute('id');
+  }
 
+  onProgress?.('Rasterizing SVGs…');
   await rasterizeEpubSvgs(clone, images, mathJaxFontCache);
 
   const hasRemainingSvgs = !!clone.querySelector('svg');
@@ -3219,18 +3251,19 @@ async function buildEpubPayload(tab: Tab): Promise<EpubPayload | null> {
   };
 }
 
-async function exportEPUB(automaticOutput = false): Promise<string | null> {
+async function exportEPUB(automaticOutput = false, onProgress?: (stage: string) => void): Promise<string | null> {
   if (activeTabIndex < 0) return null;
   const tab = tabs[activeTabIndex];
   if (!tab) return null;
 
   try {
-    const payload = await buildEpubPayload(tab);
+    const payload = await buildEpubPayload(tab, onProgress);
     if (!payload) {
       showStatus('EPUB export failed', 'error');
       return null;
     }
 
+    onProgress?.('Writing EPUB file…');
     const savePath = await window.printExport.exportEPUB(tab.filePath, payload, automaticOutput);
     if (savePath) {
       console.log('EPUB saved to:', savePath);
@@ -3314,19 +3347,27 @@ async function convertMarkdownFiles(
 
   try {
     for (const filePath of filePaths) {
-      const opened = await openFilePath(filePath, { temporary: true });
+      const fileName = filePath.split(/[/\\]/).pop() || filePath;
+      const reportStage = (stage: string) => {
+        updateFolderConversionProgress(progress, format, `${fileName}: ${stage}`);
+      };
+      reportStage('Opening file…');
+      const opened = await openFilePath(filePath, { temporary: true, onProgress: reportStage });
       const temporaryTab = tabs[tabs.length - 1];
       if (!opened || !temporaryTab) {
-        progress.failures.push(filePath.split(/[/\\]/).pop() || filePath);
+        progress.failures.push(fileName);
       } else {
         temporaryTabs.push(temporaryTab);
-        const outputPath = format === 'epub' ? await exportEPUB(true) : await exportPDF(true);
+        reportStage(`Exporting to ${format.toUpperCase()}…`);
+        const outputPath = format === 'epub'
+          ? await exportEPUB(true, reportStage)
+          : await exportPDF(true, reportStage);
         if (!outputPath) {
           progress.failures.push(temporaryTab.title);
         }
       }
       progress.completed++;
-      updateFolderConversionProgress(progress, format, filePath.split(/[/\\]/).pop() || filePath);
+      updateFolderConversionProgress(progress, format, fileName);
     }
   } catch (error) {
     console.error('[CONVERT] Folder conversion failed:', error);
