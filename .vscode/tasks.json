@@ -1,0 +1,110 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "npm: install",
+      "type": "npm",
+      "script": "install",
+      "problemMatcher": [],
+      "group": "build"
+    },
+    {
+      "label": "Build (webpack production)",
+      "type": "npm",
+      "script": "build",
+      "problemMatcher": ["$tsc"],
+      "group": "build"
+    },
+    {
+      "label": "Build (webpack dev)",
+      "type": "shell",
+      "command": "npx webpack --mode development",
+      "problemMatcher": ["$tsc"],
+      "group": "build"
+    },
+    {
+      "label": "Watch (webpack)",
+      "type": "npm",
+      "script": "watch",
+      "problemMatcher": ["$tsc"],
+      "isBackground": true,
+      "group": "build"
+    },
+    {
+      "label": "Lint",
+      "type": "npm",
+      "script": "lint",
+      "problemMatcher": ["$tsc"],
+      "group": "test"
+    },
+    {
+      "label": "Clean release",
+      "type": "shell",
+      "command": "rm -rf release",
+      "problemMatcher": [],
+      "group": "build",
+      "detail": "Remove the release directory before a fresh installer build"
+    },
+    {
+      "label": "Clean release + Build",
+      "dependsOn": ["Clean release", "Build (webpack production)"],
+      "dependsOrder": "sequence",
+      "problemMatcher": [],
+      "group": "build"
+    },
+    {
+      "label": "Build Installer (macOS)",
+      "type": "npm",
+      "script": "dist:mac",
+      "problemMatcher": [],
+      "group": "build",
+      "detail": "Clean release, build, then create DMG, PKG, and ZIP for macOS"
+    },
+    {
+      "label": "Build Installer (Windows)",
+      "type": "npm",
+      "script": "dist:win",
+      "problemMatcher": [],
+      "group": "build",
+      "detail": "Clean release, build, then create NSIS installer and portable EXE for Windows"
+    },
+    {
+      "label": "Build Installer (Linux)",
+      "type": "npm",
+      "script": "dist:linux",
+      "problemMatcher": [],
+      "group": "build",
+      "detail": "Clean release, build, then create AppImage and DEB for Linux"
+    },
+    {
+      "label": "Build Installer (All Platforms)",
+      "type": "npm",
+      "script": "dist",
+      "problemMatcher": [],
+      "group": "build",
+      "detail": "Clean release, build, then create installers for all platforms"
+    },
+    {
+      "label": "Pack (unpacked app)",
+      "type": "npm",
+      "script": "pack",
+      "problemMatcher": [],
+      "group": "build",
+      "detail": "Build and package app without creating installer"
+    },
+    {
+      "label": "Run E2E Tests",
+      "type": "npm",
+      "script": "test:e2e",
+      "problemMatcher": [],
+      "group": "test"
+    },
+    {
+      "label": "Clean",
+      "type": "npm",
+      "script": "clean",
+      "problemMatcher": [],
+      "group": "build"
+    }
+  ]
+}

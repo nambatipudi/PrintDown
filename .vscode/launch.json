@@ -1,0 +1,75 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Electron: Dev",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "${workspaceFolder}/node_modules/.bin/electron",
+      "args": ["."],
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Build (webpack dev)",
+      "sourceMaps": true,
+      "outFiles": ["${workspaceFolder}/dist/**/*.js"],
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Electron: Dev (no build)",
+      "type": "node",
+      "request": "launch",
+      "runtimeExecutable": "${workspaceFolder}/node_modules/.bin/electron",
+      "args": ["."],
+      "cwd": "${workspaceFolder}",
+      "sourceMaps": true,
+      "outFiles": ["${workspaceFolder}/dist/**/*.js"],
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Electron: Attach Renderer",
+      "type": "chrome",
+      "request": "attach",
+      "port": 9222,
+      "webRoot": "${workspaceFolder}"
+    },
+    {
+      "name": "Build Installer (macOS)",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/node_modules/.bin/electron-builder",
+      "args": ["--mac"],
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Clean release + Build",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Build Installer (Windows)",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/node_modules/.bin/electron-builder",
+      "args": ["--win"],
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Clean release + Build",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Build Installer (Linux)",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/node_modules/.bin/electron-builder",
+      "args": ["--linux"],
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Clean release + Build",
+      "console": "integratedTerminal"
+    },
+    {
+      "name": "Build Installer (All Platforms)",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/node_modules/.bin/electron-builder",
+      "args": [],
+      "cwd": "${workspaceFolder}",
+      "preLaunchTask": "Clean release + Build",
+      "console": "integratedTerminal"
+    }
+  ]
+}
